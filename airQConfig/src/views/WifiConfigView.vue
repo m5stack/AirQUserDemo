@@ -82,8 +82,15 @@ const wifilist = ref([])
 const pwdInput = ref()
 const tipText = ref('')
 const showDropdown = ref(false)
-const intervalTip = ref(false)
-const intervalTipText = ref('')
+const intervalText = ref(null)
+const intervalNotice = ref('')
+const intervalError = computed(() => {
+  const seconds = Number(intervalText.value)
+  if (!/^\d+$/.test(intervalText.value) || seconds < 1) return 'Enter a positive whole number of seconds.'
+  if (seconds > 15300) return 'The maximum is 15300 seconds (4 h 15 min).'
+  if (seconds > 255 && seconds % 60 !== 0) return 'Above 255 seconds, use a multiple of 60, such as 300 or 360.'
+  return ''
+})
 const intervalInput = ref()
 
 const typePwd = computed(() => {
@@ -91,8 +98,8 @@ const typePwd = computed(() => {
 })
 
 onMounted(() => {
+  loadInterval()
   getWlan()
-  console.log(connectTimeOut)
 })
 
 const itemActive = i => {
@@ -102,6 +109,23 @@ const itemActive = i => {
     'text-white': isActive,
     'text-black': !isActive,
     'bg-slate-100': !isActive
+  }
+}
+
+const loadInterval = async () => {
+  try {
+    const res = await fetch('/api/v1/info', { cache: 'no-store' })
+    if (!res.ok) throw new Error()
+    const { sleep_interval, effective_interval } = await res.json()
+    // Older firmware does not include interval information.
+    if (intervalText.value === null) {
+      intervalText.value = String(sleep_interval ?? data.value.config.rtc.sleep_interval)
+    }
+    if (effective_interval != null && effective_interval !== sleep_interval) {
+      intervalNotice.value = `Saved interval: ${sleep_interval} s. Currently using ${effective_interval} s. Choose a valid interval to save.`
+    }
+  } catch {
+    intervalNotice.value = 'Could not load the saved interval. Enter an interval to continue.'
   }
 }
 
@@ -139,6 +163,7 @@ const checkPWDInput = () => {
 }
 
 const handleConnect = () => {
+  if (intervalError.value || isConnect.value) return
   if (ssid.value.trim() === '' || password.value.trim() === '') {
     checkPWDInput()
     checkSSIDInput()
@@ -147,20 +172,21 @@ const handleConnect = () => {
 
   isConnect.value = true
 
-  handlePostConfig()
-
-  fetch('/api/v1/wifi_connect', {
+  data.value.config.rtc.sleep_interval = Number(intervalText.value)
+  fetch('/api/v1/config', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      "wifi": {
-        "ssid": ssid.value,
-        "password": password.value
-      }
-    })
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data.value)
   })
+    .then(res => {
+      if (!res.ok) throw new Error('Configuration rejected')
+      intervalNotice.value = ''
+      return fetch('/api/v1/wifi_connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wifi: { ssid: ssid.value, password: password.value } })
+      })
+    })
     .then(res => {
       if (res.status === 200 || res.status === 201) {
         return res.json()
@@ -186,7 +212,8 @@ const handleConnect = () => {
       }, 500)
     })
     .catch(err => {
-      tipText.value = 'Connect fail.'
+      isConnect.value = false
+      tipText.value = err.message === 'Configuration rejected' ? 'Could not save settings.' : 'Connect fail.'
       isConnectFail.value = true
       clearTimeout(alertTimeout)
       alertTimeout = setTimeout(() => isConnectFail.value = false, 1500)
@@ -230,50 +257,11 @@ const getWifiStatus = () => {
     })
 }
 
-const handlePostConfig = () => {
-  let d = JSON.parse(JSON.stringify(data.value))
-  fetch('/api/v1/config', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(d)
-  })
-    .then(res => {
-      if (res.status === 201 || res.status === 200) {
-        return res.json()
-      } else {
-        throw new Error()
-      }
-    })
-    .then(res => {
-      return res
-    })
-    .catch(err => {
-      console.log(err)
-    })
-}
-
 const handleSelectWifi = (wifi, index) => {
   ssid.value = wifi
   activeItem.value = index
   pwdInput.value.focus()
   ssidTip.value = false
-}
-
-const handleIntervalInput = (e) => {
-  const isNumber = /^\d+$/g.test(e.target.value)
-  if (!isNumber) {
-    intervalTipText.value = 'please enter number'
-    intervalTip.value = true
-  } else if (Number(e.target.value) > 86400) {
-    intervalTipText.value = 'is over than 84600s (24h)'
-    intervalTip.value = true
-  } else {
-    intervalTip.value = false
-  }
-
-  data.value.config.rtc.sleep_interval = Number(e.target.value)
 }
 
 const closeDropdown = (event) => {
@@ -284,9 +272,9 @@ const closeDropdown = (event) => {
 }
 
 const selectItem = (value) => {
-  data.value.config.rtc.sleep_interval = value;
-  showDropdown.value = false;
-  intervalTip.value = false
+  intervalText.value = String(value)
+  showDropdown.value = false
+  document.removeEventListener('click', closeDropdown)
 }
 
 const handleToggleDropdown = () => {
@@ -362,12 +350,11 @@ const handleToggleDropdown = () => {
         </div>
         <div class="p-4 text-gray-600">
           <div class="my-2" ref="intervalInput">
-            <label for="" class="inline-block w-[198px] ">Wake-up Interval (s)</label>
+            <label for="interval" class="inline-block w-[198px] ">Wake-up Interval (s)</label>
             <div class="relative w-42 h-[34px]">
-              <input class="border rounded p-1 w-full" @input="e => handleIntervalInput(e)"
-                :value="data.config.rtc.sleep_interval" />
+              <input id="interval" class="border rounded p-1 w-full" inputmode="numeric" v-model="intervalText"
+                :aria-invalid="!!intervalError" aria-describedby="interval-hint" />
               <i class="interval-input" @click="handleToggleDropdown"></i>
-              <p v-show="intervalTip" class="text-red-500 text-sm pl-2">{{ intervalTipText }}</p>
               <ul v-if="showDropdown" class="absolute top-[30px] w-full rounded-t-md border bg-white cursor-pointer ">
                 <li class="hover:bg-slate-100 p-2" v-for="item in intervals" :key="item.name"
                   @click="selectItem(item.value)">
@@ -375,6 +362,11 @@ const handleToggleDropdown = () => {
                 </li>
               </ul>
             </div>
+            <p v-if="intervalNotice" class="mt-1 text-sm">{{ intervalNotice }}</p>
+            <p id="interval-hint" class="mt-1 text-sm" aria-live="polite"
+              :class="{ 'text-red-500': intervalText !== null && intervalError }">
+              {{ intervalText !== null && intervalError || 'Enter 1–255 seconds or whole minutes (300–15300 seconds).' }}
+            </p>
           </div>
         </div>
       </div>
@@ -419,7 +411,7 @@ const handleToggleDropdown = () => {
 
 
       <div class="w-full mx-auto sm:max-w-sm mb-4">
-        <button class="w-full btn rounded-full text-sm font-semibold leading-6 shadow-sm" :disabled="isConnect"
+        <button class="w-full btn rounded-full text-sm font-semibold leading-6 shadow-sm" :disabled="isConnect || !!intervalError"
           @click.prevent="handleConnect">
           <span v-show="isConnect" class="loading loading-spinner"></span>
           Connect

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <WString.h>
+#include "RtcConfig.hpp"
 
 
 class DataBase {
@@ -18,9 +19,7 @@ public:
         String ssid;
         String password;
     } wifi;
-    struct {
-        int sleepInterval;
-    } rtc;
+    RtcConfig rtc;
     struct {
         String ntpServer0;
         String ntpServer1;

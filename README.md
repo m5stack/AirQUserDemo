@@ -4,6 +4,17 @@
 
 - [EZDATA `raw` Data Format Change](./AboutEzdataRawData.md) (v0.1.2 → v0.2.0)
 
+## Wake-up interval
+
+The setup page and `POST /api/v1/config` accept `config.rtc.sleep_interval` in seconds:
+
+- 1–255: any whole second.
+- 300–15300 (4 h 15 min): multiples of 60 only. Use 300 or 360 instead of 330.
+
+The same setting applies on battery and USB. Invalid intervals return HTTP 400 without applying the other settings in the request.
+
+For older configurations, the firmware rounds intervals above 255 seconds down to whole minutes and caps them at 15300 seconds. Missing or non-positive intervals use 60 seconds. `GET /api/v1/info` reports the saved `sleep_interval` and the runtime `effective_interval`. A valid replacement must be saved explicitly. Back up your configuration before uploading a full LittleFS image, which replaces `db.json`.
+
 ## Supported framework
 
 - Arduino IDE

@@ -364,6 +364,8 @@ static void getInfo() {
     cJSON_AddStringToObject(staObject, "status", WiFi.isConnected() ? "connected" : "disconnect");
 
     cJSON_AddBoolToObject(rspObject, "factory_state", db.factoryState);
+    cJSON_AddNumberToObject(rspObject, "sleep_interval", db.rtc.savedInterval);
+    cJSON_AddNumberToObject(rspObject, "effective_interval", db.rtc.sleepInterval);
 
     str = cJSON_Print(rspObject);
     server.send(200, "application/json", str);
@@ -400,13 +402,26 @@ static void postConfig() {
     String content = server.arg("plain");
     log_d("POST /api/v1/config content: '%s'", content.c_str());
     reqObject = cJSON_Parse(content.c_str());
-    if (reqObject == NULL) {
-        log_w("JSON parse error");
-        log_w("payload: '%s'", server.arg("plain").c_str());
+    configObject = cJSON_GetObjectItem(reqObject, "config");
+    if (!cJSON_IsObject(configObject)) {
+        server.send(400, "application/json", R"({"error":"Expected a config object"})");
+        cJSON_Delete(reqObject);
         return;
     }
 
-    configObject = cJSON_GetObjectItem(reqObject, "config");
+    // Validate before applying any other settings in the same request.
+    rtcObject = cJSON_GetObjectItem(configObject, "rtc");
+    if (rtcObject) {
+        const cJSON *interval = cJSON_GetObjectItem(rtcObject, "sleep_interval");
+        if (!cJSON_IsNumber(interval) || !RtcConfig::isValid(interval->valuedouble)) {
+            server.send(400, "application/json",
+                        R"({"error":"sleep_interval must be 1-255 seconds or a multiple of 60 from 300 to 15300 seconds"})");
+            cJSON_Delete(reqObject);
+            return;
+        }
+        db.rtc.setInterval(interval->valuedouble);
+    }
+
     wifiObject = cJSON_GetObjectItem(configObject, "wifi");
     if (wifiObject) {
         cJSON *ssidObject = cJSON_GetObjectItem(wifiObject, "ssid");
@@ -419,12 +434,6 @@ static void postConfig() {
             db.wifi.password = pskObject->valuestring;
             flag = true;
         }
-    }
-
-    rtcObject = cJSON_GetObjectItem(configObject, "rtc");
-    if (rtcObject) {
-        cJSON * sleepIntervalObject = cJSON_GetObjectItem(rtcObject, "sleep_interval");
-        db.rtc.sleepInterval = sleepIntervalObject->valueint;
     }
 
     ntpObject = cJSON_GetObjectItem(configObject, "ntp");

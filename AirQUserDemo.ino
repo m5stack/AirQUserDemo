@@ -1188,25 +1188,18 @@ OUT1:
  * This method of obtaining wake status is not 100% accurate.
  */
 WakeupType_t getDeviceWakeupType() {
-    WakeupType_t wakeupType = E_WAKEUP_TYPE_UNKNOWN;
-    time_t seconds = (time_t)preferences.getLong("sleep_timestamp");
-    log_d("bm8563 timestamp: %ld", bm8563ToTime(bm8563));
-    log_d("last sleep timestamp: %ld", seconds);
-    // if (bm8563ToTime(bm8563) - seconds < (db.rtc.sleepInterval - 3)) {
-        pinMode(USER_BUTTON_POWER, INPUT);
-        if (digitalRead(USER_BUTTON_POWER) == 0) {
-            log_i("Button triggers wake-up");
-            wakeupType = E_WAKEUP_TYPE_USER;
-        } else {
-            log_i("USB wake-up");
-            wakeupType = E_WAKEUP_TYPE_USB;
-        }
-    // } else
-    if (abs(bm8563ToTime(bm8563) - seconds - db.rtc.sleepInterval) < 3) {
+    const int64_t wakeAt = preferences.getLong64("rtc_wake_at", 0);
+    if (wakeAt > 0 && llabs(bm8563ToTime(bm8563) - wakeAt) < 3) {
         log_i("RTC wake-up");
-        wakeupType = E_WAKEUP_TYPE_RTC;
+        return E_WAKEUP_TYPE_RTC;
     }
-    return wakeupType;
+    pinMode(USER_BUTTON_POWER, INPUT);
+    if (digitalRead(USER_BUTTON_POWER) == 0) {
+        log_i("Button triggers wake-up");
+        return E_WAKEUP_TYPE_USER;
+    }
+    log_i("USB wake-up");
+    return E_WAKEUP_TYPE_USB;
 }
 
 
@@ -1268,21 +1261,27 @@ void countdownServiceTask() {
 
 void shutdown() {
 
-    time_t timestamp = bm8563ToTime(bm8563);
-    log_i("BM8653 timestamp: %ld", timestamp);
-    preferences.putLong("sleep_timestamp", timestamp);
-    preferences.end();
-
     // scd4x.powerDown();
     // digitalWrite(SEN55_POWER_EN, HIGH);
     // lcd.powerSaveOn();
     lcd.sleep();
     lcd.waitDisplay();
     // delay(2000);
-    if (db.factoryState == false) {
+    int64_t wakeAt = 0;
+    if (!db.factoryState) {
         bm8563.clearIRQ();
-        bm8563.SetAlarmIRQ(db.rtc.sleepInterval);
+        const int requested = db.rtc.sleepInterval;
+        const int64_t now = bm8563ToTime(bm8563);
+        const int scheduled = bm8563.SetAlarmIRQ(requested);
+        if (scheduled != requested) {
+            log_w("RTC interval mismatch: requested=%d, scheduled=%d", requested, scheduled);
+        }
+        if (scheduled > 0) {
+            wakeAt = now + scheduled;
+        }
     }
+    preferences.putLong64("rtc_wake_at", wakeAt);
+    preferences.end();
 
     log_i("shutdown");
     delay(10);

@@ -42,7 +42,7 @@ void DataBase::saveToFile() {
         goto OUT;
     }
     cJSON_AddItemToObject(configObject, "rtc", rtcObject);
-    cJSON_AddNumberToObject(rtcObject, "sleep_interval", rtc.sleepInterval);
+    cJSON_AddNumberToObject(rtcObject, "sleep_interval", rtc.savedInterval);
 
     ntpObject = cJSON_CreateObject();
     if (ntpObject == NULL) {
@@ -145,7 +145,11 @@ void DataBase::loadFromFile(void) {
 
     cJSON *rtcObject = cJSON_GetObjectItem(configObject, "rtc");
     cJSON *sleepIntervalObject = cJSON_GetObjectItem(rtcObject, "sleep_interval");
-    rtc.sleepInterval = sleepIntervalObject->valueint;
+    rtc.setInterval(cJSON_IsNumber(sleepIntervalObject) ? sleepIntervalObject->valuedouble : 0);
+    if (rtc.savedInterval != rtc.sleepInterval) {
+        log_w("Unsupported sleep_interval %g; using %d seconds until reconfigured",
+              rtc.savedInterval, rtc.sleepInterval);
+    }
 
     cJSON *ntpObject = cJSON_GetObjectItem(configObject, "ntp");
     cJSON *server0Object = cJSON_GetObjectItem(ntpObject, "server_0");
