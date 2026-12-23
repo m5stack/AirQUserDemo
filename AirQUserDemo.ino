@@ -1297,7 +1297,7 @@ void shutdown() {
     delay(10);
     gpio_hold_en((gpio_num_t)SEN55_POWER_EN);
     gpio_deep_sleep_hold_en();
-    esp_sleep_enable_timer_wakeup(db.rtc.sleepInterval * 1000000);
+    esp_sleep_enable_timer_wakeup(db.rtc.sleepInterval * 1000000ULL);
     esp_deep_sleep_start();
 }
 
