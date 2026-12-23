@@ -40,7 +40,7 @@ public:
     } scd40;
 
     struct {
-        uint32_t raw;
+        uint32_t raw = 0;  // ADC pin voltage in mV; zero until the first valid reading.
     } battery;
 
     struct {

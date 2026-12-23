@@ -292,7 +292,7 @@ void StatusView::initPower()
     tempY += 2;
 
     // BAT
-    _canvas->drawString("BAT: 0.0V", tempX, tempY, _poweroptionFont);
+    _canvas->drawString("BAT:--.--V", tempX, tempY, _poweroptionFont);
     _voltageCanvasX = tempX;
     _voltageCanvasY = tempY;
 

@@ -1,7 +1,9 @@
 #include "Sensor.hpp"
 
 #include "config.h"
+#include <driver/adc.h>
 #include <esp_adc_cal.h>
+#include <soc/adc_channel.h>
 
 bool Sensor::getSCD40MeasurementResult() {
     // Read Measurement  SCD40
@@ -90,15 +92,41 @@ bool Sensor::getSEN55MeasurementResult() {
 
 
 void Sensor::getBatteryVoltageRaw() {
-    esp_adc_cal_characteristics_t adc_chars;
-    esp_adc_cal_characterize(
-        ADC_UNIT_1,
-        ADC_ATTEN_DB_11,
-        ADC_WIDTH_BIT_12,
-        1100,
-        &adc_chars
-    );
-    battery.raw = esp_adc_cal_raw_to_voltage(analogRead(BAT_ADC_PIN), &adc_chars);
+    static_assert(BAT_ADC_PIN == ADC2_CHANNEL_3_GPIO_NUM, "Battery pin must match ADC2 channel 3");
+    constexpr auto channel = ADC2_CHANNEL_3;
+    constexpr auto attenuation = ADC_ATTEN_DB_11;
+    constexpr auto width = ADC_WIDTH_BIT_12;
+
+    if (adc2_config_channel_atten(channel, attenuation) != ESP_OK) {
+        log_w("Failed to configure battery ADC");
+        return;
+    }
+
+    // Wi-Fi can temporarily own ADC2. Only replace the last voltage on success.
+    constexpr int maxAttempts = 3;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        if (attempt > 0) {
+            delay(2);
+        }
+        int raw = 0;
+        esp_err_t err = adc2_get_raw(channel, width, &raw);
+        if (err == ESP_OK) {
+            esp_adc_cal_characteristics_t adc_chars = {};
+            auto calibration = esp_adc_cal_characterize(ADC_UNIT_2, attenuation, width, 1100, &adc_chars);
+            if (calibration == ESP_ADC_CAL_VAL_NOT_SUPPORTED) {
+                log_w("Battery ADC calibration unavailable");
+                return;
+            }
+            battery.raw = esp_adc_cal_raw_to_voltage(raw, &adc_chars);
+            return;
+        }
+        // ADC2 arbitration can interrupt a conversion on ESP32-S3.
+        const bool retryable = err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT;
+        if (!retryable || attempt == maxAttempts - 1) {
+            log_w("Battery ADC read failed: %s", esp_err_to_name(err));
+            return;
+        }
+    }
 }
 
 
