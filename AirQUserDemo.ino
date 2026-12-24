@@ -475,7 +475,16 @@ void mainApp(ButtonEvent_t *buttonEvent) {
         log_d("refresh");
         sensor.getSCD40MeasurementResult();
         sensor.getSEN55MeasurementResult();
-        sensor.getBatteryVoltageRaw();
+        if (sensor.getBatteryVoltageRaw()) {
+            const uint32_t mv = sensor.battery.millivolts();
+            // A battery wake is a cold boot. Only write NVS when the warning changes.
+            const bool wasLow = preferences.getBool("bat_low", false);
+            const bool low = mv < (wasLow ? BATTERY_RECOVER_MV : BATTERY_LOW_MV);
+            if (low != wasLow) {
+                preferences.putBool("bat_low", low);
+            }
+            statusView.updatePower(mv, low);
+        }
         sensor.getTimeString();
         sensor.getDateString();
 
@@ -484,7 +493,6 @@ void mainApp(ButtonEvent_t *buttonEvent) {
             sensor.scd40.temperature,
             sensor.scd40.humidity
         );
-        statusView.updatePower(sensor.battery.raw);
         statusView.updateCountdown(db.rtc.sleepInterval);
         statusView.updateSEN55(
             sensor.sen55.massConcentrationPm1p0,
@@ -1259,16 +1267,43 @@ void countdownServiceTask() {
 }
 
 
-void shutdown() {
+#if AIRQ_LOW_BATTERY_SHUTDOWN
+bool prepareLowBatteryShutdown() {
+    // Recheck under load at shutdown. Failed or stale samples must not stop monitoring.
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) {
+            delay(100);
+        }
+        if (!sensor.getBatteryVoltageRaw() || sensor.battery.millivolts() >= BATTERY_SHUTDOWN_MV) {
+            return false;
+        }
+    }
 
-    // scd4x.powerDown();
-    // digitalWrite(SEN55_POWER_EN, HIGH);
-    // lcd.powerSaveOn();
+    bm8563.SetAlarmIRQ(-1);  // Stop the countdown, not just its interrupt flag.
+    bm8563.disableIRQ();
+    // Verify timer enable (TE) and both interrupt enables/flags before releasing HOLD.
+    if ((bm8563.ReadReg(0x0E) & 0x80) || (bm8563.ReadReg(0x01) & 0x0F)) {
+        log_w("Could not confirm RTC shutdown; keeping normal wake schedule");
+        return false;
+    }
+    return true;
+}
+#endif
+
+
+void shutdown() {
+#if AIRQ_LOW_BATTERY_SHUTDOWN
+    const bool lowBattery = prepareLowBatteryShutdown();
+    if (lowBattery) {
+        statusView.displayLowBattery();
+    }
+#else
+    constexpr bool lowBattery = false;
+#endif
     lcd.sleep();
     lcd.waitDisplay();
-    // delay(2000);
     int64_t wakeAt = 0;
-    if (!db.factoryState) {
+    if (!lowBattery && !db.factoryState) {
         bm8563.clearIRQ();
         const int requested = db.rtc.sleepInterval;
         const int64_t now = bm8563ToTime(bm8563);
@@ -1287,12 +1322,28 @@ void shutdown() {
     delay(10);
     digitalWrite(POWER_HOLD, LOW);
 
-    lcd.wakeup();
-    lcd.waitDisplay();
-    preferences.begin("airq", false);
-    log_i("USB powered, continue to operate");
-    wakeupType = E_WAKEUP_TYPE_USB;
-    digitalWrite(POWER_HOLD, HIGH);
+    if (lowBattery) {
+        // WAKE also holds the rail up. Never latch it back on, even if the key sticks.
+        for (int i = 0; i < 25 && digitalRead(USER_BUTTON_POWER) == LOW; ++i) {
+            delay(20);
+        }
+        delay(100);  // Allow the battery rail to fall after HOLD/WAKE release.
+        if (digitalRead(USER_BUTTON_POWER) == HIGH) {
+            // Still powered externally. Restore the dashboard, but leave HOLD low so
+            // unplugging USB during sleep cannot start another cycle on the flat cell.
+            lcd.wakeup();
+            lcd.waitDisplay();
+            mainCanvas.pushSprite(0, 0);
+            lcd.waitDisplay();
+        }
+    } else {
+        lcd.wakeup();
+        lcd.waitDisplay();
+        preferences.begin("airq", false);
+        log_i("USB powered, continue to operate");
+        wakeupType = E_WAKEUP_TYPE_USB;
+        digitalWrite(POWER_HOLD, HIGH);
+    }
     delay(10);
     gpio_hold_en((gpio_num_t)SEN55_POWER_EN);
     gpio_deep_sleep_hold_en();

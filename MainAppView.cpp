@@ -577,27 +577,29 @@ void StatusView::updateSCD40(uint16_t co2, float temperature, float humidity)
 }
 
 
-void StatusView::updatePower(uint32_t voltage)
+void StatusView::updatePower(uint32_t millivolts, bool low)
 {
-    static uint32_t lastVoltage = 0;
-
-    if (lastVoltage == voltage) {
-        return ;
-    }
-
-    char str[13] = { 0 };
-
+    char str[13];
+    const float v = millivolts > 4200 ? 4.2f : millivolts / 1000.0f;
     _voltageCanvas->clear(TFT_WHITE);
-
-    float v = (((float)voltage / 1000) * 2);
-    v = v > 4.2 ? 4.2 : v;
-
-    sprintf(str, "BAT:%.2fV", v);
+    snprintf(str, sizeof(str), "%s:%.2fV", low ? "LOW" : "BAT", v);
     _voltageCanvas->drawString(str, 0, 0, _poweroptionFont);
 
     _updateImpl(_voltageCanvas, _voltageCanvasX, _voltageCanvasY);
+}
 
-    lastVoltage = voltage;
+
+void StatusView::displayLowBattery() {
+    // One panel update; keep the dashboard canvas intact if USB maintains power.
+    const int center = _lcd->width() / 2;
+    const int mid = _lcd->height() / 2;
+    _lcd->startWrite();
+    _lcd->fillScreen(TFT_WHITE);
+    _lcd->setTextColor(TFT_BLACK, TFT_WHITE);
+    _lcd->drawCenterString("Battery Low", center, mid - 30, &fonts::FreeSansBold12pt7b);
+    _lcd->drawCenterString("Please Charge", center, mid + 8, _statusMsgFont);
+    _lcd->endWrite();
+    _lcd->waitDisplay();
 }
 
 

@@ -14,6 +14,16 @@
 
 #define BAT_ADC_PIN 14
 
+// Loaded battery voltage in mV (after the 1:1 divider correction).
+#define BATTERY_LOW_MV 3500
+#define BATTERY_RECOVER_MV 3600
+#define BATTERY_SHUTDOWN_MV 3300
+
+// Opt in only for board validation of the loaded threshold and USB handover.
+#ifndef AIRQ_LOW_BATTERY_SHUTDOWN
+#define AIRQ_LOW_BATTERY_SHUTDOWN 0
+#endif
+
 #define SEN55_POWER_EN 10
 
 #define USER_BUTTON_POWER 42

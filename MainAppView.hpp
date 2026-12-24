@@ -13,7 +13,8 @@ public:
     void load();
     void updateTime(const char *time, const char *date);
     void updateSCD40(uint16_t co2, float temperature, float humidity);
-    void updatePower(uint32_t voltage);
+    void updatePower(uint32_t millivolts, bool low);
+    void displayLowBattery();
     void updateCountdown(uint32_t seconds);
     void displayCountdown(uint32_t seconds);
     void updateSEN55(

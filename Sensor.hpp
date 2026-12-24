@@ -18,7 +18,7 @@ public:
 
     bool getSCD40MeasurementResult();
     bool getSEN55MeasurementResult();
-    void getBatteryVoltageRaw();
+    bool getBatteryVoltageRaw();
     void getTimeString();
     void getDateString();
 
@@ -41,6 +41,7 @@ public:
 
     struct {
         uint32_t raw = 0;  // ADC pin voltage in mV; zero until the first valid reading.
+        uint32_t millivolts() const { return raw * 2; }
     } battery;
 
     struct {

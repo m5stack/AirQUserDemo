@@ -91,7 +91,7 @@ bool Sensor::getSEN55MeasurementResult() {
 }
 
 
-void Sensor::getBatteryVoltageRaw() {
+bool Sensor::getBatteryVoltageRaw() {
     static_assert(BAT_ADC_PIN == ADC2_CHANNEL_3_GPIO_NUM, "Battery pin must match ADC2 channel 3");
     constexpr auto channel = ADC2_CHANNEL_3;
     constexpr auto attenuation = ADC_ATTEN_DB_11;
@@ -99,34 +99,41 @@ void Sensor::getBatteryVoltageRaw() {
 
     if (adc2_config_channel_atten(channel, attenuation) != ESP_OK) {
         log_w("Failed to configure battery ADC");
-        return;
+        return false;
     }
 
-    // Wi-Fi can temporarily own ADC2. Only replace the last voltage on success.
-    constexpr int maxAttempts = 3;
-    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
-        if (attempt > 0) {
-            delay(2);
-        }
+    esp_adc_cal_characteristics_t adc_chars = {};
+    auto calibration = esp_adc_cal_characterize(ADC_UNIT_2, attenuation, width, 1100, &adc_chars);
+    if (calibration == ESP_ADC_CAL_VAL_NOT_SUPPORTED) {
+        log_w("Battery ADC calibration unavailable");
+        return false;
+    }
+
+    // Bound ADC2 arbitration retries across the whole batch. Never publish a partial batch.
+    constexpr int samples = 8;
+    int retries = 2;
+    uint32_t sum = 0;
+    for (int count = 0; count < samples;) {
         int raw = 0;
         esp_err_t err = adc2_get_raw(channel, width, &raw);
-        if (err == ESP_OK) {
-            esp_adc_cal_characteristics_t adc_chars = {};
-            auto calibration = esp_adc_cal_characterize(ADC_UNIT_2, attenuation, width, 1100, &adc_chars);
-            if (calibration == ESP_ADC_CAL_VAL_NOT_SUPPORTED) {
-                log_w("Battery ADC calibration unavailable");
-                return;
-            }
-            battery.raw = esp_adc_cal_raw_to_voltage(raw, &adc_chars);
-            return;
+        if ((err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT) && retries > 0) {
+            --retries;
+            delay(2);
+            continue;
         }
-        // ADC2 arbitration can interrupt a conversion on ESP32-S3.
-        const bool retryable = err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT;
-        if (!retryable || attempt == maxAttempts - 1) {
-            log_w("Battery ADC read failed: %s", esp_err_to_name(err));
-            return;
+        if (err != ESP_OK || raw <= 0 || raw >= 4095) {
+            log_w("Battery ADC read failed: %s, raw=%d", esp_err_to_name(err), raw);
+            return false;
         }
+        const uint32_t mv = esp_adc_cal_raw_to_voltage(raw, &adc_chars);
+        if (mv == 0) {
+            return false;
+        }
+        sum += mv;
+        ++count;
     }
+    battery.raw = (sum + samples / 2) / samples;
+    return true;
 }
 
 
