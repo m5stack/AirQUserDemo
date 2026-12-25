@@ -1,10 +1,33 @@
 #pragma once
 
 #include <stdint.h>
+#include <math.h>
+#include <cJSON.h>
+#include <freertos/FreeRTOS.h>
 #include "I2C_BM8563.h"
 #include <SensirionI2CScd4x.h>
 #include <SensirionI2CSen5x.h>
 
+
+struct AirReadings {
+    struct {
+        float massConcentrationPm1p0 = NAN;
+        float massConcentrationPm2p5 = NAN;
+        float massConcentrationPm4p0 = NAN;
+        float massConcentrationPm10p0 = NAN;
+        float ambientHumidity = NAN;
+        float ambientTemperature = NAN;
+        float vocIndex = NAN;
+        float noxIndex = NAN;
+    } sen55;
+    struct {
+        uint16_t co2 = 0;  // Zero is the SCD40 invalid-sample marker.
+        float temperature = NAN;
+        float humidity = NAN;
+    } scd40;
+
+    bool addToJson(cJSON *root) const;
+};
 
 class Sensor
 {
@@ -16,28 +39,13 @@ public:
 
     ~Sensor() {}
 
-    bool getSCD40MeasurementResult();
-    bool getSEN55MeasurementResult();
+    void startSampling(bool coldStart);
+    void pollSampling();
+    bool sampling() const { return _sampling; }
+    AirReadings readings();
     bool getBatteryVoltageRaw();
     void getTimeString();
     void getDateString();
-
-public:
-   struct {
-        float massConcentrationPm1p0;
-        float massConcentrationPm2p5;
-        float massConcentrationPm4p0;
-        float massConcentrationPm10p0;
-        float ambientHumidity;
-        float ambientTemperature;
-        float vocIndex;
-        float noxIndex;
-    } sen55;
-    struct {
-        uint16_t co2;
-        float temperature;
-        float humidity;
-    } scd40;
 
     struct {
         uint32_t raw = 0;  // ADC pin voltage in mV; zero until the first valid reading.
@@ -54,7 +62,20 @@ private:
     SensirionI2CSen5x &_sen5x;
     I2C_BM8563 &_bm8563;
 
-    char _errorMessage[256];
+    void readSCD40();
+    void readSEN55(uint32_t elapsed);
+
+    // Only loop() updates the batch. The web task reads a completed snapshot.
+    bool _sampling = false;
+    uint32_t _startedMs = 0;
+    uint32_t _warmupMs = 0;
+    uint32_t _nextPollMs = 0;
+    uint32_t _nextPmMs = 0;
+    uint8_t _pmCount = 0;
+    float _pmSum[4] = {};
+    AirReadings _batch;
+    AirReadings _published;
+    portMUX_TYPE _readingsLock = portMUX_INITIALIZER_UNLOCKED;
 };
 
 extern Sensor sensor;

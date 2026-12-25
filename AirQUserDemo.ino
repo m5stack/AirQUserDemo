@@ -131,13 +131,6 @@ typedef struct WiFiStatusEvent_t {
     WiFiEventInfo_t info;
 } WiFiStatusEvent_t;
 
-typedef enum EzDataState_t {
-    E_EZDATA_STATE_INIT = 0,
-    E_EZDATA_STATE_SUCCESS,
-    E_EZDATA_STATE_FAILURE,
-} EzDataState_t;
-
-
 WakeupType_t wakeupType = E_WAKEUP_TYPE_UNKNOWN;
 
 RunMode_t runMode = E_RUN_MODE_MAIN;
@@ -153,7 +146,6 @@ Sensor sensor(scd4x, sen5x, bm8563);
 
 EzData ezdataHanlder(db.ezdata2.devToken, "raw");
 bool ezdataStatus = false;
-EzDataState_t ezdataState = E_EZDATA_STATE_INIT;
 
 String ezdataMonitorServer = "https://airq.m5stack.com";
 
@@ -287,7 +279,6 @@ void setup() {
         errorToString(error, errorMessage, 256);
         log_w("Error trying to execute startPeriodicMeasurement(): %s", errorMessage);
     }
-    log_i("Waiting for first measurement... (5 sec)");
 
     /** Init SEN55 */
     log_i("SEN55 sensor init");
@@ -314,16 +305,15 @@ void setup() {
         }
     }
 
-    /** fixme: 超时处理 */
-    bool isDataReady = false;
-    do {
-        error = scd4x.getDataReadyFlag(isDataReady);
-        if (error) {
-            errorToString(error, errorMessage, 256);
-            log_w("Error trying to execute getDataReadyFlag(): %s", errorMessage);
-            return ;
-        }
-    } while (!isDataReady);
+    // The RTC powers the board back up cold. Only ESP timer sleep keeps SEN55 running.
+    sensor.startSampling(wakeup_reason != ESP_SLEEP_WAKEUP_TIMER);
+#if AIRQ_LOW_BATTERY_SHUTDOWN && AIRQ_SEN55_EXTENDED_SAMPLING
+    // Do not spend the extended warm-up on a depleted cell. Use the same three
+    // loaded readings and RTC verification as the normal shutdown path.
+    if (wakeup_reason != ESP_SLEEP_WAKEUP_TIMER && wakeupType == E_WAKEUP_TYPE_RTC && !db.factoryState) {
+        shutdown(true);
+    }
+#endif
 
     if (db.factoryState || wakeupType == E_WAKEUP_TYPE_USER) {
         FAIL_TONE();
@@ -351,6 +341,13 @@ void loop() {
     };
     xQueueReceive(buttonEventQueue, &buttonEvent, (TickType_t)10);
 
+    // Keep /status current on configuration screens. Only loop() reads the sensors.
+    if (runMode != E_RUN_MODE_MAIN && !sensor.sampling()) {
+        sensor.startSampling(false);
+    }
+    sensor.pollSampling();
+
+    const RunMode_t previousMode = runMode;
     switch (runMode) {
         case E_RUN_MODE_FACTORY: {
             factoryApp(&buttonEvent);
@@ -379,10 +376,18 @@ void loop() {
 
         default: break;
     }
+    // Don't leave a finished countdown or an inactive menu on screen during warm-up.
+    // A normal RTC wake keeps the previous dashboard until new readings are ready.
+    if (previousMode != E_RUN_MODE_MAIN && runMode == E_RUN_MODE_MAIN && sensor.sampling()) {
+        lcd.startWrite();
+        lcd.fillScreen(TFT_WHITE);
+        lcd.setTextColor(TFT_BLACK, TFT_WHITE);
+        lcd.drawCenterString("Sampling...", lcd.width() / 2, 88, &fonts::FreeSansBold12pt7b);
+        lcd.endWrite();
+        lcd.waitDisplay();
+    }
     networkStatusUpdateServiceTask();
     ezdataServiceTask();
-    countdownServiceTask();
-    // shutdownServiceTask(&buttonEvent);
     buttonEvent.id = E_BUTTON_NONE;
     buttonEvent.type = E_BUTTON_CLICK_TYPE_NONE;
     delay(10);
@@ -445,11 +450,11 @@ void factoryApp(ButtonEvent_t *buttonEvent) {
 
 void mainApp(ButtonEvent_t *buttonEvent) {
     static bool refresh = true;
-    static int64_t lastMillisecond = esp_timer_get_time() / 1000;
-    static int64_t lastCountDownUpdate = lastMillisecond;
-    static int64_t lastCountDown = db.rtc.sleepInterval;
-    static bool runingEzdataUpload = false;
-    static int ezdataUploadCount = EZDATA_UPLOAD_RETRY_COUNT;
+    static bool firstFrame = true;
+    static int64_t shutdownAtMs = 0;
+    static int64_t lastCountDownUpdate = 0;
+    static int64_t lastCountDown = 0;
+    static int uploadsRemaining = 0;
 
     int64_t currentMillisecond = esp_timer_get_time() / 1000;
 
@@ -466,15 +471,21 @@ void mainApp(ButtonEvent_t *buttonEvent) {
         runMode = (buttonEvent->id == E_BUTTON_A)
                   ? E_RUN_MODE_EZDATA
                   : E_RUN_MODE_SETTING;
+        shutdownAtMs = 0;
+        uploadsRemaining = 0;
+        firstFrame = true;
         refresh = true;
         return ;
     }
 
-    if (refresh) {
+    // Warm-up counts towards the awake budget, but the first bounded batch
+    // must finish before shutdown. Later refreshes cannot extend this budget.
+    if (!shutdownAtMs) {
+        shutdownAtMs = currentMillisecond + AIRQ_SHUTDOWN_TIMEOUT * 1000;
+    }
+    if (refresh && !sensor.sampling()) {
         refresh = false;
-        log_d("refresh");
-        sensor.getSCD40MeasurementResult();
-        sensor.getSEN55MeasurementResult();
+        const AirReadings data = sensor.readings();
         if (sensor.getBatteryVoltageRaw()) {
             const uint32_t mv = sensor.battery.millivolts();
             // A battery wake is a cold boot. Only write NVS when the warning changes.
@@ -489,47 +500,37 @@ void mainApp(ButtonEvent_t *buttonEvent) {
         sensor.getDateString();
 
         statusView.updateSCD40(
-            sensor.scd40.co2,
-            sensor.scd40.temperature,
-            sensor.scd40.humidity
+            data.scd40.co2,
+            data.scd40.temperature,
+            data.scd40.humidity
         );
         statusView.updateCountdown(db.rtc.sleepInterval);
         statusView.updateSEN55(
-            sensor.sen55.massConcentrationPm1p0,
-            sensor.sen55.massConcentrationPm2p5,
-            sensor.sen55.massConcentrationPm4p0,
-            sensor.sen55.massConcentrationPm10p0,
-            sensor.sen55.ambientHumidity,
-            sensor.sen55.ambientTemperature,
-            sensor.sen55.vocIndex,
-            sensor.sen55.noxIndex
+            data.sen55.massConcentrationPm1p0,
+            data.sen55.massConcentrationPm2p5,
+            data.sen55.massConcentrationPm4p0,
+            data.sen55.massConcentrationPm10p0,
+            data.sen55.ambientHumidity,
+            data.sen55.ambientTemperature,
+            data.sen55.vocIndex,
+            data.sen55.noxIndex
         );
         statusView.updateTime(sensor.time.time, sensor.time.date);
 
         statusView.load();
-        lastMillisecond = currentMillisecond;
-        if (
-            lastCountDown == db.rtc.sleepInterval
-            && (
-                WiFi.isConnected() && db.ezdata2.devToken
-            )
-        ) {
-            ezdataUploadCount = EZDATA_UPLOAD_RETRY_COUNT;
-            runingEzdataUpload = true;
+        lastCountDown = db.rtc.sleepInterval;
+        lastCountDownUpdate = esp_timer_get_time() / 1000;
+        if (firstFrame) {
+            // Leave a short window for a late Wi-Fi connection and upload retries.
+            if (shutdownAtMs < lastCountDownUpdate + 2000) shutdownAtMs = lastCountDownUpdate + 2000;
+            firstFrame = false;
         }
+        uploadsRemaining = EZDATA_UPLOAD_RETRY_COUNT;
     }
+    if (firstFrame) return;
 
-    if (currentMillisecond - lastCountDownUpdate > 1000) {
-        lastCountDown--;
-        statusView.displayCountdown(lastCountDown);
-        if (lastCountDown == 0) {
-            lastCountDown = db.rtc.sleepInterval;
-            refresh = true;
-        }
-        lastCountDownUpdate = currentMillisecond;
-    }
-
-    if (WiFi.isConnected() && runingEzdataUpload && ezdataUploadCount-- > 0) {
+    if (uploadsRemaining > 0 && WiFi.isConnected() && db.ezdata2.devToken.length()) {
+        --uploadsRemaining;
         ezdataHanlder.setDeviceToken(db.ezdata2.devToken);
         BUTTON_TONE();
         if (uploadSensorRawData(ezdataHanlder)) {
@@ -538,8 +539,7 @@ void mainApp(ButtonEvent_t *buttonEvent) {
             String msg = "OK:" + String(successCounter);
             statusView.displayNetworkStatus("Upload", msg.c_str());
             SUCCESS_TONE();
-            runingEzdataUpload = false;
-            ezdataState = E_EZDATA_STATE_SUCCESS;
+            uploadsRemaining = 0;
             ezdataStatus = true;
         } else {
             failCounter += 1;
@@ -550,6 +550,22 @@ void mainApp(ButtonEvent_t *buttonEvent) {
         }
     }
 
+    if (esp_timer_get_time() / 1000 >= shutdownAtMs) {
+        shutdown(false);
+        return;
+    }
+    if (!refresh && lastCountDown > 0 && currentMillisecond - lastCountDownUpdate >= 1000) {
+        --lastCountDown;
+        if (lastCountDown > 0) {
+            statusView.displayCountdown(lastCountDown);
+        } else if (shutdownAtMs - currentMillisecond >= 5000) {
+            // Don't start another batch in the upload grace period. Even with a
+            // warm SEN55, a new SCD40 conversion takes about five seconds.
+            sensor.startSampling(false);
+            refresh = true;
+        }
+        lastCountDownUpdate = currentMillisecond;
+    }
 }
 
 
@@ -566,6 +582,7 @@ void ezdataApp(ButtonEvent_t *buttonEvent) {
     }
 
     if (refresh || devToken != db.ezdata2.devToken) {
+        devToken = db.ezdata2.devToken;
         lcd.clear(TFT_BLACK);
         lcd.waitDisplay();
         lcd.clear(TFT_WHITE);
@@ -815,6 +832,8 @@ void ezdataServiceTask() {
     if (
         WiFi.isConnected() == false
         || ezdataStatus == true
+        // Do not block the sampling loop with a synchronous registration request.
+        || sensor.sampling()
         || (esp_timer_get_time() / 1000) - lastMillisecond < 1000
     ) {
         return ;
@@ -866,17 +885,12 @@ void networkStatusUpdateServiceTask() {
             nickname = "AirQ";
         }
         log_d("%s", db.nickname.c_str());
-        statusView.displayNickname(nickname);
+        if (sensor.sampling()) {
+            statusView.updateNickname(nickname);  // Do not patch an old e-paper frame during warm-up.
+        } else {
+            statusView.displayNickname(nickname);
+        }
         nickname = db.nickname;
-    }
-
-}
-
-
-void shutdownServiceTask(ButtonEvent_t *buttonEvent) {
-
-    if (buttonEvent->id == E_BUTTON_POWER) {
-        shutdown();
     }
 
 }
@@ -1126,69 +1140,20 @@ void onWiFiDisconnected(WiFiEvent_t event, WiFiEventInfo_t info) {
 
 
 bool uploadSensorRawData(EzData &ezdataHanlder) {
-    bool ret = false;
-    cJSON *rspObject = NULL;
-    cJSON *sen55Object = NULL;
-    cJSON *scd40Object = NULL;
-    cJSON *rtcObject = NULL;
-    cJSON *profileObject = NULL;
-
-    rspObject = cJSON_CreateObject();
-    if (rspObject == NULL) {
-        goto OUT1;
+    cJSON *root = cJSON_CreateObject();
+    if (!root || !sensor.readings().addToJson(root)) {
+        cJSON_Delete(root);
+        return false;
     }
 
-    sen55Object = cJSON_CreateObject();
-    if (sen55Object == NULL) {
-        goto OUT;
-    }
-    cJSON_AddItemToObject(rspObject, "sen55", sen55Object);
-
-    scd40Object = cJSON_CreateObject();
-    if (scd40Object == NULL) {
-        goto OUT;
-    }
-    cJSON_AddItemToObject(rspObject, "scd40", scd40Object);
-
-    rtcObject = cJSON_CreateObject();
-    if (rtcObject == NULL) {
-        goto OUT;
-    }
-    cJSON_AddItemToObject(rspObject, "rtc", rtcObject);
-
-    profileObject = cJSON_CreateObject();
-    if (profileObject == NULL) {
-        goto OUT;
-    }
-    cJSON_AddItemToObject(rspObject, "profile", profileObject);
-
-    cJSON_AddNumberToObject(sen55Object, "pm1.0", sensor.sen55.massConcentrationPm1p0);
-    cJSON_AddNumberToObject(sen55Object, "pm2.5", sensor.sen55.massConcentrationPm2p5);
-    cJSON_AddNumberToObject(sen55Object, "pm4.0", sensor.sen55.massConcentrationPm4p0);
-    cJSON_AddNumberToObject(sen55Object, "pm10.0", sensor.sen55.massConcentrationPm10p0);
-    cJSON_AddNumberToObject(sen55Object, "humidity", sensor.sen55.ambientHumidity);
-    cJSON_AddNumberToObject(sen55Object, "temperature", sensor.sen55.ambientTemperature);
-    cJSON_AddNumberToObject(sen55Object, "voc", sensor.sen55.vocIndex);
-    cJSON_AddNumberToObject(sen55Object, "nox", sensor.sen55.noxIndex);
-
-    cJSON_AddNumberToObject(scd40Object, "co2", sensor.scd40.co2);
-    cJSON_AddNumberToObject(scd40Object, "humidity", sensor.scd40.humidity);
-    cJSON_AddNumberToObject(scd40Object, "temperature", sensor.scd40.temperature);
-
-    cJSON_AddNumberToObject(rtcObject, "sleep_interval", db.rtc.sleepInterval);
-    cJSON_AddStringToObject(profileObject, "nickname", db.nickname.c_str());
-
-    if (ezdataHanlder.set(rspObject)) {
-        log_i("ok");
-        ret = true;
-    } else {
-        log_w("error");
-        ret = false;
-    }
-OUT:
-    cJSON_Delete(rspObject);
-OUT1:
-    return ret;
+    cJSON *rtc = cJSON_AddObjectToObject(root, "rtc");
+    cJSON *profile = cJSON_AddObjectToObject(root, "profile");
+    const bool ok = rtc && profile
+        && cJSON_AddNumberToObject(rtc, "sleep_interval", db.rtc.sleepInterval)
+        && cJSON_AddStringToObject(profile, "nickname", db.nickname.c_str())
+        && ezdataHanlder.set(root);
+    cJSON_Delete(root);
+    return ok;
 }
 
 
@@ -1249,24 +1214,6 @@ time_t bm8563ToTime(I2C_BM8563 &bm8563) {
 }
 
 
-void countdownServiceTask() {
-    static uint32_t cur = esp_timer_get_time() / 1000;
-
-    if (runMode == E_RUN_MODE_MAIN) {
-        if (esp_timer_get_time() / 1000 - cur > AIRQ_SHUTDOWN_TIMEOUT * 1000) {
-            shutdown();
-        }
-    } else {
-        cur = esp_timer_get_time() / 1000;
-    }
-
-    // if (ezdataState == E_EZDATA_STATE_SUCCESS) {
-    //     shutdown();
-    // }
-
-}
-
-
 #if AIRQ_LOW_BATTERY_SHUTDOWN
 bool prepareLowBatteryShutdown() {
     // Recheck under load at shutdown. Failed or stale samples must not stop monitoring.
@@ -1291,15 +1238,16 @@ bool prepareLowBatteryShutdown() {
 #endif
 
 
-void shutdown() {
+void shutdown(bool onlyIfLow) {
 #if AIRQ_LOW_BATTERY_SHUTDOWN
     const bool lowBattery = prepareLowBatteryShutdown();
-    if (lowBattery) {
-        statusView.displayLowBattery();
-    }
 #else
     constexpr bool lowBattery = false;
 #endif
+    if (onlyIfLow && !lowBattery) return;
+    if (lowBattery) {
+        statusView.displayLowBattery();
+    }
     lcd.sleep();
     lcd.waitDisplay();
     int64_t wakeAt = 0;
@@ -1328,7 +1276,7 @@ void shutdown() {
             delay(20);
         }
         delay(100);  // Allow the battery rail to fall after HOLD/WAKE release.
-        if (digitalRead(USER_BUTTON_POWER) == HIGH) {
+        if (!onlyIfLow && digitalRead(USER_BUTTON_POWER) == HIGH) {
             // Still powered externally. Restore the dashboard, but leave HOLD low so
             // unplugging USB during sleep cannot start another cycle on the flat cell.
             lcd.wakeup();

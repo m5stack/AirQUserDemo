@@ -4,6 +4,23 @@
 
 - [EZDATA `raw` Data Format Change](./AboutEzdataRawData.md) (v0.1.2 → v0.2.0)
 
+## SEN55 sampling and battery life
+
+Choose `AIRQ_SEN55_EXTENDED_SAMPLING` in `config.h` (or set it with a build flag) and rebuild the firmware. Changing this option does not require a LittleFS upload. It is independent of `AIRQ_LOW_BATTERY_SHUTDOWN`.
+
+| Value | Cold-start warm-up | PM1.0, PM2.5, PM4.0 and PM10 |
+| --- | --- | --- |
+| `0` (default) | 12 s | One ready sample per channel to limit battery use. |
+| `1` | 30 s | Average five fresh samples per channel, about one second apart. |
+
+Battery wake-ups restart the SEN55. On USB, an ESP timer wake skips warm-up if the sensor has stayed powered. The sleep interval starts at shutdown, **not** at the start of a measurement. Extended sampling therefore increases both battery use and the time between reports.
+
+Both modes trade accuracy for power. [Sensirion's reduced-power guide](https://sensirion.com/media/documents/1B417576/62F0B936/Reduced_Power_Operation_SEN5x.pdf) (§§2.1–2.2) recommends 30–60 s of start-up and suggests averaging another 30 s for best accuracy. The guide advises against start-up times below 8 s. The 12 s default is a power-saving compromise, and neither mode implements the full averaging period.
+
+After warm-up, the firmware allows up to 10 s for sensor data. It keeps valid readings from either sensor but never reports a partial PM average. Unavailable readings appear as `--` on screen and `null` in `GET /api/v1/status` and EzData `raw`. Zero PM is valid. The status endpoint returns the last completed batch, or `null` readings before the first one.
+
+**VOC and NOx:** Power loss restarts the gas algorithms. The firmware does not save VOC state to NVS. Treat battery-mode indices as indicative only, not as calibrated trends. For continuous gas monitoring, keep the device on USB power and allow time for the algorithms to learn.
+
 ## Wake-up interval
 
 The setup page and `POST /api/v1/config` accept `config.rtc.sleep_interval` in seconds:

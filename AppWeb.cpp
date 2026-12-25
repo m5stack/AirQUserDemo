@@ -5,18 +5,13 @@
 #include <LittleFS.h>
 #include <WString.h>
 
-#include <SensirionI2CScd4x.h>
-#include <SensirionI2CSen5x.h>
-
+#include "Sensor.hpp"
 #include "config.h"
 #include "DataBase.hpp"
 
 WebServer server(80);
 static TaskHandle_t webTaskHandler;
 bool webServerState = false;
-
-extern SensirionI2CScd4x scd4x;
-extern SensirionI2CSen5x sen5x;
 
 static void postWiFiConnect();
 static void getWiFiStatus();
@@ -28,8 +23,6 @@ static void getConfig();
 static void postConfig();
 static void postAPControl();
 static void webTask(void *);
-
-static bool getSCD40MeasurementResult(SensirionI2CScd4x& scd4x, uint16_t& co2, float& temperature, float& humidity);
 
 void appWebServer(void) {
     if (webServerState == true) {
@@ -217,74 +210,26 @@ static void postEzDataConfig() {
 
 
 static void getStatus() {
-    cJSON *rspObject = NULL;
-    cJSON *sen55Object = NULL;
-    cJSON *scd40Object = NULL;
-    char *str = NULL;
-
-    rspObject = cJSON_CreateObject();
-    if (rspObject == NULL) {
-        goto OUT1;
+    cJSON *rspObject = cJSON_CreateObject();
+    if (!rspObject || !sensor.readings().addToJson(rspObject)) {
+        cJSON_Delete(rspObject);
+        server.send(500);
+        return;
     }
-
-    sen55Object = cJSON_CreateObject();
-    if (sen55Object == NULL) {
-        goto OUT;
-    }
-    float massConcentrationPm1p0;
-    float massConcentrationPm2p5;
-    float massConcentrationPm4p0;
-    float massConcentrationPm10p0;
-    float ambientHumidity;
-    float ambientTemperature;
-    float vocIndex;
-    float noxIndex;
-    sen5x.readMeasuredValues(
-        massConcentrationPm1p0,
-        massConcentrationPm2p5,
-        massConcentrationPm4p0,
-        massConcentrationPm10p0,
-        ambientHumidity,
-        ambientTemperature,
-        vocIndex,
-        noxIndex
-    );
-    cJSON_AddItemToObject(rspObject, "sen55", sen55Object);
-    cJSON_AddNumberToObject(sen55Object, "pm1.0", massConcentrationPm1p0);
-    cJSON_AddNumberToObject(sen55Object, "pm2.5", massConcentrationPm2p5);
-    cJSON_AddNumberToObject(sen55Object, "pm4.0", massConcentrationPm4p0);
-    cJSON_AddNumberToObject(sen55Object, "pm10.0", massConcentrationPm10p0);
-    cJSON_AddNumberToObject(sen55Object, "humidity", ambientHumidity);
-    cJSON_AddNumberToObject(sen55Object, "temperature", ambientTemperature);
-    cJSON_AddNumberToObject(sen55Object, "voc", vocIndex);
-    cJSON_AddNumberToObject(sen55Object, "nox", noxIndex);
-
-    scd40Object = cJSON_CreateObject();
-    if (scd40Object == NULL) {
-        goto OUT;
-    }
-    uint16_t co2;
-    float humidity;
-    float temperature;
-    getSCD40MeasurementResult(scd4x, co2, humidity, temperature);
-    cJSON_AddItemToObject(rspObject, "scd40", scd40Object);
-    cJSON_AddNumberToObject(scd40Object, "co2", co2);
-    cJSON_AddNumberToObject(scd40Object, "humidity", humidity);
-    cJSON_AddNumberToObject(scd40Object, "temperature", temperature);
 
     struct tm timeinfo;
-    getLocalTime(&timeinfo, 1000);
-    cJSON_AddStringToObject(rspObject, "time", asctime((const struct tm *)&timeinfo));
-    cJSON_AddNumberToObject(rspObject, "interval", db.rtc.sleepInterval);
-
-    str = cJSON_Print(rspObject);
-    server.send(200, "application/json", str);
-    log_d("GET /api/v1/status response: '%s'", str);
-OUT:
-    free(str);
+    cJSON *time = getLocalTime(&timeinfo, 1000)
+        ? cJSON_AddStringToObject(rspObject, "time", asctime(&timeinfo))
+        : cJSON_AddNullToObject(rspObject, "time");
+    cJSON *interval = cJSON_AddNumberToObject(rspObject, "interval", db.rtc.sleepInterval);
+    char *str = time && interval ? cJSON_Print(rspObject) : nullptr;
+    if (str) {
+        server.send(200, "application/json", str);
+        cJSON_free(str);
+    } else {
+        server.send(500);
+    }
     cJSON_Delete(rspObject);
-OUT1:
-    return;
 }
 
 
@@ -524,38 +469,4 @@ static void postAPControl() {
     free(str);
     cJSON_Delete(rspObject);
     return;
-}
-
-
-static bool getSCD40MeasurementResult(SensirionI2CScd4x& scd4x, uint16_t& co2, float& temperature, float& humidity)
-{
-    char _errorMessage[256];
-
-    bool isDataReady = false;
-    uint16_t error = scd4x.getDataReadyFlag(isDataReady);
-    if (error) {
-        errorToString(error, _errorMessage, 256);
-        log_w("Error trying to execute getDataReadyFlag(): %s", _errorMessage);
-        return false;
-    }
-    if (!isDataReady) {
-        return false;
-    }
-
-    error = scd4x.readMeasurement(co2, temperature, humidity);
-    if (error) {
-        errorToString(error, _errorMessage, 256);
-        log_w("Error trying to execute readMeasurement(): %s", _errorMessage);
-        return false;
-    } else if (co2 == 0) {
-        log_w("Invalid sample detected, skipping.");
-        return false;
-    } else {
-        log_i("SCD40 Measurement Result:");
-        log_i("  Co2: %d ppm",co2 );
-        log_i("  Temperature: %f °C", temperature);
-        log_i("  Humidity: %f %RH", humidity);
-        return true;
-    }
-    return false;
 }

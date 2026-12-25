@@ -1,4 +1,5 @@
 #include "MainAppView.hpp"
+#include <math.h>
 
 
 
@@ -553,26 +554,23 @@ void StatusView::updateTime(const char *time, const char *date)
 }
 
 
+static void drawReading(M5Canvas *canvas, const lgfx::IFont *font, float value, int decimals = 2) {
+    char str[16] = "--";
+    if (isfinite(value)) {
+        snprintf(str, sizeof(str), "%.*f", decimals, value);
+    }
+    canvas->clear(TFT_WHITE);
+    canvas->drawRightString(str, canvas->width(), 0, font);
+}
+
+
 void StatusView::updateSCD40(uint16_t co2, float temperature, float humidity)
 {
-    char str[8] = { 0 };
-
-    _co2Canvas->clear(TFT_WHITE);
-    _tempCanvas->clear(TFT_WHITE);
-    _humiCanvas->clear(TFT_WHITE);
-
-    sprintf(str, "%d", co2);
-    _co2Canvas->drawRightString(str, _humiCanvas->width(), 0, _scd40OptionFont);
+    drawReading(_co2Canvas, _scd40OptionFont, co2 ? co2 : NAN, 0);
     _updateImpl(_co2Canvas, _co2CanvasX, _co2CanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", temperature);
-    _tempCanvas->drawRightString(str, _humiCanvas->width(), 0, _scd40OptionFont);
+    drawReading(_tempCanvas, _scd40OptionFont, temperature);
     _updateImpl(_tempCanvas, _tempCanvasX, _tempCanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", humidity);
-    _humiCanvas->drawRightString(str, _humiCanvas->width(), 0, _scd40OptionFont);
+    drawReading(_humiCanvas, _scd40OptionFont, humidity);
     _updateImpl(_humiCanvas, _humiCanvasX, _humiCanvasY);
 }
 
@@ -673,55 +671,21 @@ void StatusView::updateSEN55(
     float vocIndex,
     float noxIndex
 ) {
-    char str[8] = { 0 };
-
-    _pm1p0Canvas->clear(TFT_WHITE);
-    _pm2p5Canvas->clear(TFT_WHITE);
-    _pm4p0Canvas->clear(TFT_WHITE);
-    _pm10p0Canvas->clear(TFT_WHITE);
-    _sen55TempCanvas->clear(TFT_WHITE);
-    _sen55HumiCanvas->clear(TFT_WHITE);
-    _vocCanvas->clear(TFT_WHITE);
-    _noxCanvas->clear(TFT_WHITE);
-
-
-    sprintf(str, "%.2f", massConcentrationPm1p0);
-    _pm1p0Canvas->drawRightString(str, _pm1p0Canvas->width(), 0, _sen55OptionFont);
+    drawReading(_pm1p0Canvas, _sen55OptionFont, massConcentrationPm1p0);
     _pm1p0Canvas->pushSprite(_pm1p0CanvasX, _pm1p0CanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", massConcentrationPm2p5);
-    _pm2p5Canvas->drawRightString(str, _pm2p5Canvas->width(), 0, _sen55OptionFont);
+    drawReading(_pm2p5Canvas, _sen55OptionFont, massConcentrationPm2p5);
     _pm2p5Canvas->pushSprite(_pm2p5CanvasX, _pm2p5CanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", massConcentrationPm4p0);
-    _pm4p0Canvas->drawRightString(str, _pm4p0Canvas->width(), 0, _sen55OptionFont);
+    drawReading(_pm4p0Canvas, _sen55OptionFont, massConcentrationPm4p0);
     _pm4p0Canvas->pushSprite(_pm4p0CanvasX, _pm4p0CanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", massConcentrationPm10p0);
-    _pm10p0Canvas->drawRightString(str, _pm10p0Canvas->width(), 0, _sen55OptionFont);
+    drawReading(_pm10p0Canvas, _sen55OptionFont, massConcentrationPm10p0);
     _pm10p0Canvas->pushSprite(_pm10p0CanvasX, _pm10p0CanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", ambientTemperature);
-    _sen55TempCanvas->drawRightString(str, _sen55TempCanvas->width(), 0, _sen55OptionFont);
+    drawReading(_sen55TempCanvas, _sen55OptionFont, ambientTemperature);
     _sen55TempCanvas->pushSprite(_sen55TempCanvasX, _sen55TempCanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", ambientHumidity);
-    _sen55HumiCanvas->drawRightString(str, _sen55HumiCanvas->width(), 0, _sen55OptionFont);
+    drawReading(_sen55HumiCanvas, _sen55OptionFont, ambientHumidity);
     _sen55HumiCanvas->pushSprite(_sen55HumiCanvasX, _sen55HumiCanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", vocIndex);
-    _vocCanvas->drawRightString(str, _vocCanvas->width(), 0, _sen55OptionFont);
+    drawReading(_vocCanvas, _sen55OptionFont, vocIndex);
     _vocCanvas->pushSprite(_vocCanvasX, _vocCanvasY);
-
-    memset(str, 0, sizeof(str));
-    sprintf(str, "%.2f", noxIndex);
-    _noxCanvas->drawRightString(str, _noxCanvas->width(), 0, _sen55OptionFont);
+    drawReading(_noxCanvas, _sen55OptionFont, noxIndex);
     _noxCanvas->pushSprite(_noxCanvasX, _noxCanvasY);
 }
 

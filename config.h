@@ -26,6 +26,12 @@
 
 #define SEN55_POWER_EN 10
 
+// 0: one PM reading after 12 s. 1: 30 s warm-up and five readings at 1 Hz.
+// Only cold starts need warm-up. Extended sampling increases battery use.
+#ifndef AIRQ_SEN55_EXTENDED_SAMPLING
+#define AIRQ_SEN55_EXTENDED_SAMPLING 0
+#endif
+
 #define USER_BUTTON_POWER 42
 
 #define EPD_MOSI 6
@@ -57,9 +63,9 @@
 #define EZDATA_HTTP_DEBUG 0
 #endif
 
-/* AirQ shutdown timeout in wake state, unit is seconds
+/* Main-screen awake budget in seconds. First sampling and upload grace take priority.
  *
- * AirQ在唤醒状态下的关机超时时间，单位是秒
+ * 主界面唤醒时间预算（秒），优先完成首轮采样并预留上传时间
  */
 #define AIRQ_SHUTDOWN_TIMEOUT 10
 
